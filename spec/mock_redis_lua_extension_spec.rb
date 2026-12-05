@@ -281,6 +281,89 @@ RSpec.describe MockRedisLuaExtension, '::' do
       end
     end
 
+    context 'lua state reuse' do
+      def in_new_thread(&block)
+        Thread.new(&block).join
+      end
+
+      it 'creates one lua state per thread, shared by every MockRedis instance on that thread' do
+        in_new_thread do
+          expect(Rufus::Lua::State).to receive(:new).once.and_call_original
+          first = MockRedisLuaExtension.wrap(MockRedis.new)
+          second = MockRedisLuaExtension.wrap(MockRedis.new)
+          expect(first.eval('return ARGV[1]', argv: ['a'])).to eq('a')
+          expect(second.eval('return ARGV[1]', argv: ['b'])).to eq('b')
+        end
+      end
+
+      it 'binds redis.call to the MockRedis instance making the call' do
+        other = MockRedisLuaExtension.wrap(MockRedis.new)
+        script = "redis.call('set', KEYS[1], ARGV[1])"
+        redis.eval(script, keys: ['key'], argv: ['first'])
+        other.eval(script, keys: ['key'], argv: ['second'])
+        expect(redis.get('key')).to eq('first')
+        expect(other.get('key')).to eq('second')
+      end
+
+      it 'passes each call its own KEYS and ARGV when the same script runs repeatedly' do
+        sha = redis.script(:load, 'return { KEYS[1], ARGV[1], #KEYS, #ARGV }')
+        expect(redis.evalsha(sha, ['k1', 'k2'], ['a1'])).to eq(['k1', 'a1', 2, 1])
+        expect(redis.evalsha(sha, ['k3'], ['a2', 'a3', 'a4'])).to eq(['k3', 'a2', 1, 3])
+        expect(redis.eval('return { #KEYS, #ARGV }')).to eq([0, 0])
+      end
+
+      it 'does not leak globals assigned by one call into later calls' do
+        redis.eval("leaked = 'value'; return leaked")
+        expect(redis.eval('return leaked')).to eq(nil)
+      end
+
+      it 'still exposes the standard libraries and redis helpers to scripts' do
+        expect(redis.eval("return string.upper(cjson.encode(tostring(#{1})))")).to eq('"1"')
+      end
+
+      it 'passes KEYS and ARGV strings through unchanged' do
+        value = "quote\" backslash\\ newline\n tab\t \#{interp} unicode \u00e9 control \x01"
+        expect(redis.eval('return ARGV[1]', argv: [value]).b).to eq(value.b)
+        expect(redis.eval('return KEYS[1]', keys: [value]).b).to eq(value.b)
+      end
+
+      it 'keeps line numbers of the original script in lua errors' do
+        expect { redis.eval("local a = 1\nerror('boom')") }.to raise_error(Rufus::Lua::LuaError, /:2: boom/)
+      end
+
+      it 'uses a new lua state after a ruby exception is raised from a callback' do
+        in_new_thread do
+          expect(Rufus::Lua::State).to receive(:new).twice.and_call_original
+          expect { redis.eval("redis.call('set', 'foo', {'a'})") }.to raise_error(MockRedisLuaExtension::InvalidCommand)
+          expect(redis.eval("return redis.call('set', 'foo', 'bar')")).to eq('OK')
+          expect(redis.get('foo')).to eq('bar')
+        end
+      end
+
+      it 'keeps working after a lua error' do
+        expect { redis.eval("error('boom')") }.to raise_error(Rufus::Lua::LuaError)
+        expect(redis.eval('return ARGV[1]', argv: ['ok'])).to eq('ok')
+      end
+
+      it 'closes and replaces the lua state after CALLS_PER_STATE calls' do
+        stub_const('MockRedisLuaExtension::LuaRuntime::CALLS_PER_STATE', 3)
+        in_new_thread do
+          states = []
+          allow(Rufus::Lua::State).to receive(:new).and_wrap_original { |original, *args| original.call(*args).tap { |s| states << s } }
+          results = 4.times.map { |i| redis.eval('return ARGV[1]', argv: [i.to_s]) }
+          expect(results).to eq(['0', '1', '2', '3'])
+          expect(states.size).to eq(2)
+          expect { states.first.close }.to raise_error(RuntimeError, 'State already closed')
+        end
+      end
+
+      it 'closes the lua state when the runtime is garbage collected' do
+        state = instance_double(Rufus::Lua::State)
+        expect(state).to receive(:close)
+        MockRedisLuaExtension::LuaRuntime.closer(state).call
+      end
+    end
+
     context "redis.breakpoint" do
       it 'calls binding.pry when redis.breakpoint() is called' do
         expect_any_instance_of(Binding).to receive(:pry)
