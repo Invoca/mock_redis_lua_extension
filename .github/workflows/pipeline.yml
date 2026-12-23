@@ -1,10 +1,11 @@
 ---
 name: Pipeline
 on: [push]
+permissions:
+  contents: read
 jobs:
   tests:
-    uses: Invoca/ruby-test-matrix-workflow/.github/workflows/ruby-test-matrix.yml@main
-    secrets: inherit
+    uses: Invoca/ruby-test-matrix-workflow/.github/workflows/ruby-test-matrix.yml@9b351d1ab56b51bd5898a93b0740983a18bd460c # main
     with:
       pre-test-hook: "sudo apt-get install liblua5.1-0"
       test-command: "bundle exec rake"
