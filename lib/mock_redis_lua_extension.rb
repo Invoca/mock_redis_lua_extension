@@ -30,7 +30,7 @@ module MockRedisLuaExtension
     if !instance.respond_to?(:mock_redis_lua_extension_enabled) && is_a_mock?(instance)
       class << instance
         if RUFUS_LUA_LOADED
-          prepend(MockRedisLuaExtension)
+          include(MockRedisLuaExtension)
         end
       end
     elsif !is_a_mock?(instance)

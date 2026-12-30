@@ -18,6 +18,11 @@ RSpec.describe MockRedisLuaExtension, '::' do
                                                                        'Can only wrap MockRedis instances')
     end
 
+    it 'allows a singleton method to override evalsha after wrap' do
+      redis.define_singleton_method(:evalsha) { |*_args| 'STUBBED' }
+      expect(redis.evalsha('anything')).to eq('STUBBED')
+    end
+
     it 'supports eval with redis bound to self' do
       redis.hset('myhash', 'field', 5)
       lua_script = %q|

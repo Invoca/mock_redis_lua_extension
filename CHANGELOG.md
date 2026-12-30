@@ -15,6 +15,7 @@ Note: this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0
 
 ### Fixed
 - Lua states are now closed. Previously every script call leaked its state (about 55 KB of native memory per call).
+- `MockRedisLuaExtension.wrap` now includes the module on the instance instead of prepending it, so singleton methods and test stubs can override `evalsha` and the other wrapped methods.
 
 ## [0.3.0] - 2024-10-15
 ### Changed
